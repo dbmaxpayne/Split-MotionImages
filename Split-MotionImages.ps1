@@ -207,6 +207,21 @@ foreach ($file in $files)
         $backupFilePath = "$($fileObject.DirectoryName)\$($fileObject.BaseName).SplitOriginal$($fileObject.Extension)"
         Copy-Item $fileObject -Destination $backupFilePath -ErrorAction Stop -WarningAction Stop
 
+        if ($file.Type -eq "Google.MotionVideo")
+            {
+                $searchBytes = @([byte]0x00,0x00,0x00,0x1C,0X66,0x74,0x79,0x70,0x69,0x73,0x6F,0x6D) # [...]ftypisom
+                <#Slow:$fileBytes = Get-Content $fileObject.FullName -Raw -Encoding Byte
+                $googleMotionPhotoOffset = Find-Bytes -Bytes $fileBytes -Search $searchBytes
+                Write-Host "Extracting Google.MotionVideo from offset $googleMotionPhotoOffset" -ForegroundColor Cyan -NoNewline
+                #$fileBytes | % { $_[($_.Length-$googleMotionPhotoOffset) ..($_.Length-1)] } | Set-Content $videoTempFilePath -Encoding Byte
+                $fileBytes[$googleMotionPhotoOffset ..($fileBytes.Length-1)] | Set-Content $videoTempFilePath -Encoding Byte#>
+                $fs = [System.IO.File]::OpenRead($fileObject.FullName)
+                $bytes = New-Object byte[] $fs.Length
+                $fs.Read($bytes, 0, $fs.Length)
+                $fs.Close()
+                $googleMotionPhotoOffset = Find-Bytes -Bytes $bytes -Search $searchBytes
+            }
+
         if ($createVideos)
             {
                 # Extract the video
@@ -237,18 +252,6 @@ foreach ($file in $files)
                     }
                 elseif ($file.Type -eq "Google.MotionVideo")
                     {
-                        $videoTempFilePath
-                        $searchBytes = @([byte]0x00,0x00,0x00,0x1C,0X66,0x74,0x79,0x70,0x69,0x73,0x6F,0x6D) # [...]ftypisom
-                        <#Slow:$fileBytes = Get-Content $fileObject.FullName -Raw -Encoding Byte
-                        $googleMotionPhotoOffset = Find-Bytes -Bytes $fileBytes -Search $searchBytes
-                        Write-Host "Extracting Google.MotionVideo from offset $googleMotionPhotoOffset" -ForegroundColor Cyan -NoNewline
-                        #$fileBytes | % { $_[($_.Length-$googleMotionPhotoOffset) ..($_.Length-1)] } | Set-Content $videoTempFilePath -Encoding Byte
-                        $fileBytes[$googleMotionPhotoOffset ..($fileBytes.Length-1)] | Set-Content $videoTempFilePath -Encoding Byte#>
-                        $fs = [System.IO.File]::OpenRead($fileObject.FullName)
-                        $bytes = New-Object byte[] $fs.Length
-                        $fs.Read($bytes, 0, $fs.Length)
-                        $fs.Close()
-                        $googleMotionPhotoOffset = Find-Bytes -Bytes $bytes -Search $searchBytes
                         if (-Not $googleMotionPhotoOffset) { Write-Host "No Google.MotionVideo offset found" -ForegroundColor Red; Read-Host }
                         Write-Host "Extracting Google.MotionVideo from offset $googleMotionPhotoOffset" -ForegroundColor Cyan -NoNewline
                         [System.IO.File]::WriteAllBytes($videoTempFilePath, $bytes[$googleMotionPhotoOffset ..($bytes.Length-1)])
