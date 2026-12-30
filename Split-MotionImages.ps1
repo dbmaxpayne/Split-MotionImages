@@ -22,8 +22,15 @@
 # 22.05.2024: - fifo filter has been removed by ffmpeg, so boomerang video generation has been updated
 # 19.02.2025: - Added "-charset filename=latin1" to the enumeration
 # 14.04.2026: - Sped up extraction of videos
+#             - Added params
+# 30.12.2026: - Fixed Google Pixel 11 Pro's HDR photos. "-trailer:all=" would remove the GainMap, too.
 #
 ###################################################################
+
+param(
+    [string]$sourceDirectory = $null
+     )
+
 
 # Variables
 # ---------
@@ -42,8 +49,8 @@ $tagsToCopy = @("-CreateDate",         # Which tags should be copied from source
                 "-GPSLongitude",
                 "-GPSPosition")
 $exifToolPath = "$PSScriptRoot\exiftool.exe"
-$ffmpegPath   = ("$PSScriptRoot\..\FFmpeg & Skripte\FFQueue_1_7_58\ffmpeg.exe" | Resolve-Path).Path
-$ffprobePath   = ("$PSScriptRoot\..\FFmpeg & Skripte\FFQueue_1_7_58\ffprobe.exe" | Resolve-Path).Path
+$ffmpegPath   = ("$PSScriptRoot\..\FFmpeg & Skripte\FFQueue\ffmpeg.exe" | Resolve-Path).Path
+$ffprobePath   = ("$PSScriptRoot\..\FFmpeg & Skripte\FFQueue\ffprobe.exe" | Resolve-Path).Path
 $ffmpegBoomerang   = @("-filter_complex",
                      """[0:v:0]reverse[r];[0:v:0][r] concat=n=2:v=1 [v]""",
                      "-map",
@@ -124,8 +131,11 @@ else
             }
     }
 
-$sourceDirectory = Read-Host -Prompt "Enter the source folder path. It will be scanned for all JPEG files"
-$sourceDirectory = $sourceDirectory.Replace('"','')
+if (-Not $sourceDirectory)
+    {
+        $sourceDirectory = Read-Host -Prompt "Enter the source folder path. It will be scanned for all JPEG files"
+        $sourceDirectory = $sourceDirectory.Replace('"','')
+    }
 
 Write-Host "Enumerating files, please wait..."
 Run-Command -commandName $exifToolPath `
@@ -147,7 +157,7 @@ Run-Command -commandName $exifToolPath `
                                          "-p",
                                          '"Google.MicroVideo|$MicroVideoOffset|$directory\$filename"',
                                          "-execute",
-                                         # Check for Google Micro Video Offset (new Motion Photos)
+                                         # Check for Google Motion Video Offset (new Motion Photos)
                                          "-if",
                                          '"defined $xmp:MotionPhotoVersion"',
                                          "-p",
@@ -355,6 +365,47 @@ foreach ($file in $files)
                 $content = Get-Content $fileObject.FullName -Raw -Encoding Byte | % { $_[0 ..($_.Length-$($file.MicroVideoOffset))] }
                 Set-Content $fileObject.FullName -Encoding Byte -Value $content
             }
+        if ($file.Type -eq "Google.MotionVideo")
+            {
+                Write-Host "GoogleMotionVideo from offset $googleMotionPhotoOffset to end of file" -ForegroundColor Cyan
+                $content = Get-Content $fileObject.FullName -Raw -Encoding Byte | % { $_[0 ..$googleMotionPhotoOffset] }
+                Set-Content $fileObject.FullName -Encoding Byte -Value $content
+
+                Run-Command -commandName $exifToolPath `
+                    -argumentList @("-struct"
+                                    "-s3",
+                                    "-XMP-GContainer:ContainerDirectory",
+                                    "-charset",
+                                    "filename=latin1",
+                                    """$($fileObject.FullName)"""
+                                    ) `
+                    -wait
+
+                $xmpGContainerDirectory = Get-Content $tempPath\exifPS-StdOut.txt -Encoding UTF8
+                # Extract individual Item structures
+                $items = [regex]::Matches($xmpGContainerDirectory, '\{Item=\{[^{}]*\}\}')
+                # Keep everything except MotionPhoto
+                $remaining = foreach ($item in $items)
+                    {
+                        if ($item.Value -notmatch 'Semantic=MotionPhoto(?:,|\})')
+                            {
+                                $item.Value
+                            }
+                    }
+                # Reassemble ExifTool structure
+                $xmpGContainerDirectory = '[' + ($remaining -join ',') + ']'
+                
+                Write-Host "Removing XMP container directory entry" -ForegroundColor Cyan
+
+                Run-Command -commandName $exifToolPath `
+                            -argumentList @("-XMP-GContainer:ContainerDirectory=$xmpGContainerDirectory",
+                                            "-charset",
+                                            "filename=latin1",
+                                            "-overwrite_original",
+                                            """$($fileObject.FullName)"""
+                                            ) `
+                            -wait
+            }
         Run-Command -commandName $exifToolPath `
                     -argumentList @("-xmp:MicroVideo=",
                                     "-xmp:MicroVideoOffset=",
@@ -363,7 +414,7 @@ foreach ($file in $files)
                                     "-xmp:MotionPhoto=",
                                     "-xmp:MotionPhotoVersion=",
                                     "-xmp:MotionPhotoPresentationTimestampUs=",
-                                    "-trailer:all=",
+                                    #"-trailer:all=",
                                     "-charset",
                                     "filename=latin1",
                                     "-overwrite_original",
@@ -404,32 +455,32 @@ foreach ($file in $files)
                                           """$($fileObject.FullName)"""
                                           ) `
                             -wait
+
+                # End of 2. fix
+
+                # 3. Now we will fix possible remaining issues with the EXIF data
+                # -ExifVersion=0232 upgrades to EXIF version 2.32
+                # Needed as Samsung writes LensModel, but uses wrong EXIF version...
+                Write-Host "   Fixing possible EXIF issues within target file: " -NoNewline
+                Run-Command -commandName $exifToolPath `
+                            -argumentList ("-all=",
+                                           "-TagsFromFile",
+                                           "@",
+                                           "-all:all",
+                                           "-unsafe",
+                                           "-icc_profile",
+                                           "-execute",
+                                           "-ExifVersion=0232",
+                                           "-execute",
+                                           "-common_args",
+                                           "-overwrite_original",
+                                           "-charset",
+                                           "filename=latin1",
+                                           """$($fileObject.FullName)"""
+                                           ) `
+                            -wait
+                # Enf of 3. fix
             }
-        # End of 2. fix
-
-        # 3. Now we will fix possible remaining issues with the EXIF data
-        # -ExifVersion=0232 upgrades to EXIF version 2.32
-        # Needed as Samsung writes LensModel, but uses wrong EXIF version...
-        Write-Host "   Fixing possible EXIF issues within target file: " -NoNewline
-        Run-Command -commandName $exifToolPath `
-                    -argumentList ("-all=",
-                                   "-TagsFromFile",
-                                   "@",
-                                   "-all:all",
-                                   "-unsafe",
-                                   "-icc_profile",
-                                   "-execute",
-                                   "-ExifVersion=0232",
-                                   "-execute",
-                                   "-common_args",
-                                   "-overwrite_original",
-                                   "-charset",
-                                   "filename=latin1",
-                                   """$($fileObject.FullName)"""
-                                   ) `
-                    -wait
-        # Enf of 3. fix
-
 
         # End of fixes
         #################################################################################################################################
@@ -488,8 +539,8 @@ foreach ($file in $files)
                                     ) `
                     -wait
         
-        $stdOut = Get-Content $tempPath\exifPS-StdOut.txt -Encoding UTF8
-        if ($stdOut -ne "Validate                        : OK")
+        $stdOut = (Get-Content $tempPath\exifPS-StdOut.txt -Encoding UTF8) -join "`n`r"
+        if ($stdOut -notlike "Validate*: OK*" -and $stdOut -notlike "Validate*: *all minor*")
             {
                 Write-Host "      The following errors were found or have occured:" -ForegroundColor Red
                 Get-Content $tempPath\exifPS-StdErr.txt -Encoding UTF8
